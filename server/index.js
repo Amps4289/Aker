@@ -1,0 +1,704 @@
+import express from 'express';
+import cors from 'cors';
+import crypto from 'node:crypto';
+import { GoogleGenAI } from '@google/genai';
+import {
+  db,
+  initDatabase,
+  verifyPassword,
+  hashPassword,
+  listPromotions,
+  getPromotionById,
+  upsertPromotion,
+  deletePromotionById,
+  getSettingsMap,
+  saveSettingsMap,
+  logAudit,
+  listRecentAudits,
+} from './db.js';
+
+initDatabase();
+
+const app = express();
+const PORT = process.env.PORT || 3001;
+
+app.use(cors({ origin: true, credentials: true }));
+app.use(express.json({ limit: '15mb' }));
+
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const out = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = decodeURIComponent(part.slice(idx + 1).trim());
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function getSessionUser(req) {
+  const cookies = parseCookies(req);
+  const auth = req.headers.authorization || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const token = bearer || cookies.aker_session;
+  if (!token) return null;
+
+  const row = db
+    .prepare(
+      `SELECT u.id, u.email, u.name, u.role, s.expires_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token = ?`
+    )
+    .get(token);
+
+  if (!row) return null;
+  if (new Date(row.expires_at) < new Date()) {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+    return null;
+  }
+  return { id: row.id, email: row.email, name: row.name, role: row.role };
+}
+
+function requireAuth(req, res, next) {
+  const user = getSessionUser(req);
+  if (!user) {
+    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+  }
+  req.user = user;
+  next();
+}
+
+function requireApprover(req, res, next) {
+  if (!req.user || req.user.role !== 'approver') {
+    return res.status(403).json({
+      error: 'สิทธิ์ไม่เพียงพอ — เฉพาะผู้จัดการร้าน (Approver) เท่านั้นที่ดำเนินการนี้ได้',
+    });
+  }
+  next();
+}
+
+function maskSecret(val) {
+  if (!val) return '';
+  if (val.length > 10) return `${val.slice(0, 6)}••••${val.slice(-4)}`;
+  return '••••••';
+}
+
+function maskSettings(settings) {
+  const fbToken = settings.accessToken || '';
+  const geminiKey = settings.geminiApiKey || process.env.GEMINI_API_KEY || '';
+  const lineToken = settings.lineChannelAccessToken || '';
+  return {
+    pageId: settings.pageId || '',
+    pageName: settings.pageName || 'Aker Tech Tire & Auto Center ศูนย์บริการยางและรถยนต์ ญี่ปุ่น ยุโรป EV',
+    pageUrl: settings.pageUrl || 'https://www.facebook.com/akertech.tireandauto',
+    hasToken: Boolean(fbToken),
+    tokenPreview: maskSecret(fbToken),
+    hasGeminiKey: Boolean(geminiKey),
+    geminiKeyPreview: maskSecret(geminiKey),
+    hasLineToken: Boolean(lineToken),
+    lineTokenPreview: maskSecret(lineToken),
+    lineTargetId: settings.lineTargetId || '',
+    notifyWebhookUrl: settings.notifyWebhookUrl || '',
+    mode: fbToken && settings.pageId ? 'live' : 'demo',
+  };
+}
+
+async function sendLinePushNotification(promo, submitter) {
+  const settings = getSettingsMap();
+  const token = (settings.lineChannelAccessToken || '').trim();
+  const targetId = (settings.lineTargetId || '').trim();
+  if (!token || !targetId) return { sent: false, reason: 'not_configured' };
+
+  const text = `🔔 [Project Aker] มีโปรโมชั่นใหม่รออนุมัติ!\n\n📌 หัวข้อ: ${promo.title}\n📂 หมวด: ${promo.category}\n💰 ราคา: ${promo.promoPrice || '-'}\n👤 ส่งโดย: ${submitter.name}\n\nกรุณาเข้าสู่ระบบแดชบอร์ดเพื่อตรวจสอบและกดอนุมัติครับ`;
+
+  try {
+    const res = await fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        to: targetId,
+        messages: [{ type: 'text', text }],
+      }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      return { sent: false, status: res.status, error: errData.message || 'LINE API error' };
+    }
+    return { sent: true, status: res.status };
+  } catch (err) {
+    return { sent: false, error: err.message };
+  }
+}
+
+async function sendApprovalWebhook(promo, submitter) {
+  const settings = getSettingsMap();
+  const webhookUrl = (settings.notifyWebhookUrl || '').trim();
+  if (!webhookUrl) return { sent: false, reason: 'no_webhook' };
+
+  const text = `🔔 [Aker Promo] มีโปรโมชั่นใหม่รออนุมัติ!\nหัวข้อ: ${promo.title}\nหมวด: ${promo.category} | ราคา: ${promo.promoPrice}\nส่งโดย: ${submitter.name}\nกรุณาเข้าสู่ระบบแดชบอร์ดเพื่อตรวจสอบและกดอนุมัติ`;
+
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        event: 'promotion.pending_approval',
+        text,
+        content: text,
+        promotion: {
+          id: promo.id,
+          title: promo.title,
+          category: promo.category,
+          promoPrice: promo.promoPrice,
+          submittedBy: submitter.name,
+        },
+      }),
+    });
+    return { sent: res.ok, status: res.status };
+  } catch (err) {
+    return { sent: false, error: err.message };
+  }
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'aker-promo-api', db: 'sqlite' });
+});
+
+// --- Auth Routes ---
+app.post('/api/auth/login', (req, res) => {
+  try {
+    const email = (req.body.email || '').trim().toLowerCase();
+    const password = req.body.password || '';
+    const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+    if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+      return res.status(401).json({ error: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง' });
+    }
+
+    const token = crypto.randomBytes(32).toString('hex');
+    const now = new Date();
+    const expires = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+    db.prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(
+      token,
+      userRow.id,
+      expires.toISOString(),
+      now.toISOString()
+    );
+
+    res.setHeader(
+      'Set-Cookie',
+      `aker_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}`
+    );
+
+    const user = {
+      id: userRow.id,
+      email: userRow.email,
+      name: userRow.name,
+      role: userRow.role,
+    };
+    logAudit('', 'LOGIN', user, 'เข้าสู่ระบบสำเร็จ');
+    res.json({ user });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const cookies = parseCookies(req);
+  if (cookies.aker_session) {
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(cookies.aker_session);
+  }
+  res.setHeader('Set-Cookie', 'aker_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  const user = getSessionUser(req);
+  if (!user) return res.status(401).json({ error: 'Not authenticated' });
+  res.json({ user });
+});
+
+// --- Team Users (Approver Only) ---
+app.get('/api/users', requireAuth, requireApprover, (_req, res) => {
+  const rows = db.prepare('SELECT id, email, name, role, created_at FROM users ORDER BY created_at ASC').all();
+  res.json(rows);
+});
+
+app.post('/api/users', requireAuth, requireApprover, (req, res) => {
+  try {
+    const email = (req.body.email || '').trim().toLowerCase();
+    const name = (req.body.name || '').trim();
+    const role = req.body.role === 'approver' ? 'approver' : 'creator';
+    const password = req.body.password || '';
+    if (!email || !name || password.length < 6) {
+      return res.status(400).json({ error: 'กรุณาระบุอีเมล ชื่อ และรหัสผ่านอย่างน้อย 6 ตัวอักษร' });
+    }
+    const id = `user-${Date.now()}`;
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      id,
+      email,
+      name,
+      role,
+      hashPassword(password),
+      now
+    );
+    logAudit('', 'CREATE_USER', req.user, `เพิ่มผู้ใช้ ${email} (${role})`);
+    res.status(201).json({ id, email, name, role, created_at: now });
+  } catch (err) {
+    if (err.message?.includes('UNIQUE')) {
+      return res.status(400).json({ error: 'อีเมลนี้มีอยู่ในระบบแล้ว' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Promotions ---
+app.get('/api/promotions', requireAuth, (_req, res) => {
+  try {
+    res.json({
+      promotions: listPromotions(),
+      audits: listRecentAudits(15),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/promotions', requireAuth, (req, res) => {
+  try {
+    const now = new Date().toISOString();
+    const status = req.body.status === 'pending_approval' ? 'pending_approval' : 'draft';
+    const item = upsertPromotion({
+      ...req.body,
+      id: req.body.id || `promo-${Date.now()}`,
+      status,
+      createdBy: req.user.name,
+      submittedBy: status === 'pending_approval' ? req.user.name : '',
+      submittedForApprovalAt: status === 'pending_approval' ? now : '',
+      createdAt: now,
+      updatedAt: now,
+    });
+    logAudit(item.id, 'CREATE_PROMO', req.user, `สร้างโปรโมชั่น "${item.title}"`);
+    res.status(201).json(item);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/promotions/:id', requireAuth, (req, res) => {
+  try {
+    const existing = getPromotionById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Promotion not found' });
+    }
+    const nextStatus =
+      req.body.status === 'approved' && req.user.role !== 'approver'
+        ? existing.status
+        : req.body.status || existing.status;
+
+    const updated = upsertPromotion({
+      ...existing,
+      ...req.body,
+      id: req.params.id,
+      status: nextStatus,
+      updatedAt: new Date().toISOString(),
+    });
+    logAudit(updated.id, 'UPDATE_PROMO', req.user, `แก้ไข "${updated.title}"`);
+    res.json(updated);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/promotions/:id/submit-approval', requireAuth, async (req, res) => {
+  try {
+    const existing = getPromotionById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Promotion not found' });
+    }
+    const now = new Date().toISOString();
+    const updated = upsertPromotion({
+      ...existing,
+      ...req.body,
+      id: req.params.id,
+      status: 'pending_approval',
+      submittedBy: req.user.name,
+      submittedForApprovalAt: now,
+      updatedAt: now,
+    });
+    logAudit(updated.id, 'SUBMIT_APPROVAL', req.user, `ส่งเพื่ออนุมัติ "${updated.title}"`);
+    const [webhookResult, lineResult] = await Promise.all([
+      sendApprovalWebhook(updated, req.user),
+      sendLinePushNotification(updated, req.user),
+    ]);
+    res.json({ promotion: updated, webhook: webhookResult, line: lineResult });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/promotions/:id/approve', requireAuth, requireApprover, (req, res) => {
+  try {
+    const existing = getPromotionById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Promotion not found' });
+    }
+    const now = new Date().toISOString();
+    const updated = upsertPromotion({
+      ...existing,
+      ...req.body,
+      id: req.params.id,
+      status: 'approved',
+      approvedBy: req.user.name,
+      approvedAt: now,
+      updatedAt: now,
+    });
+    logAudit(updated.id, 'APPROVE_PROMO', req.user, `อนุมัติ "${updated.title}"`);
+    res.json({ promotion: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/promotions/:id', requireAuth, (req, res) => {
+  try {
+    const existing = getPromotionById(req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Promotion not found' });
+    }
+    deletePromotionById(req.params.id);
+    logAudit(req.params.id, 'DELETE_PROMO', req.user, `ลบ "${existing.title}"`);
+    res.json({ deleted: true, id: req.params.id });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// --- Gemini AI Copy & Image Generation ---
+app.post('/api/ai/caption', requireAuth, async (req, res) => {
+  try {
+    const settings = getSettingsMap();
+    const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(400).json({
+        error: 'ยังไม่ได้ตั้งค่า Gemini API Key — กรุณาให้ผู้จัดการเพิ่ม Key ในเมนู "ตั้งค่า API & ทีมงาน"',
+      });
+    }
+
+    const { promo, tone = 'urgent' } = req.body;
+    const toneDesc =
+      tone === 'pro'
+        ? 'มืออาชีพ น่าเชื่อถือ เน้นมาตรฐานศูนย์บริการ'
+        : tone === 'friendly'
+          ? 'เป็นกันเอง อบอุ่น ชวนคุย'
+          : 'โปรแรง กระตุ้นให้รีบทักแชทจองคิว';
+
+    const ai = new GoogleGenAI({ apiKey });
+    const prompt = `คุณคือผู้เชี่ยวชาญการตลาดออนไลน์ของศูนย์บริการ "Aker Tech Tire & Auto Center ศูนย์บริการยางและรถยนต์ ญี่ปุ่น ยุโรป EV"
+จงเขียนแคปชั่นโพสต์ Facebook ภาษาไทย ให้น่าสนใจ อ่านง่าย มีอีโมจิพอเหมาะ และ Hashtag ท้ายโพสต์
+โทนภาษา: ${toneDesc}
+ข้อมูลโปรโมชั่น:
+- หัวข้อ: ${promo?.title || ''}
+- หมวดหมู่: ${promo?.category || ''}
+- กลุ่มรถ: ${promo?.vehicleSegment || ''}
+- ข้อเสนอพิเศษ: ${promo?.offerBadge || ''}
+- ราคาโปรฯ: ${promo?.promoPrice || ''} (ราคาปกติ: ${promo?.originalPrice || '-'})
+- ขนาด/สเปค: ${promo?.productSpec || ''}
+- ยี่ห้อ/รุ่น: ${promo?.productBrand || ''}
+- หมดเขต: ${promo?.validUntil || ''}
+- CTA: ${promo?.cta || ''}
+- เบอร์ติดต่อ: ${promo?.shopContact || 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888'}
+
+ตอบกลับเฉพาะตัวแคปชั่นพร้อมโพสต์เท่านั้น ไม่ต้องมีคำอธิบายเพิ่มเติม`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash',
+      contents: prompt,
+    });
+    const caption = response.text?.trim();
+    if (!caption) throw new Error('Gemini ไม่ได้ส่งข้อความกลับมา');
+
+    logAudit(promo?.id || '', 'AI_CAPTION', req.user, `สร้างแคปชั่นด้วย Gemini (${tone})`);
+    res.json({ caption });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'ไม่สามารถสร้างแคปชั่นด้วย Gemini ได้' });
+  }
+});
+
+app.post('/api/ai/banner-bg', requireAuth, async (req, res) => {
+  try {
+    const settings = getSettingsMap();
+    const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(400).json({
+        error: 'ยังไม่ได้ตั้งค่า Gemini API Key — กรุณาให้ผู้จัดการเพิ่ม Key ในเมนู "ตั้งค่า API & ทีมงาน"',
+      });
+    }
+
+    const { promo } = req.body;
+    const ai = new GoogleGenAI({ apiKey });
+    const imagePrompt = `Create a sleek, high-impact commercial automotive advertising background image (1:1 square) for a tire & auto service center.
+Category: ${promo?.category || 'Tire & Auto Service'}.
+Product/Subject: ${promo?.productBrand || ''} ${promo?.title || 'high performance car tire and modern vehicle'}.
+Style: Deep royal blue and dark carbon studio lighting with dynamic neon blue and warm orange-gold light streaks, clean dark space at the top and bottom for text overlay.
+IMPORTANT: DO NOT render any text, letters, numbers, watermarks, or logos in the image. Purely visual photography/3D studio render.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-2.5-flash-image',
+      contents: imagePrompt,
+      config: {
+        responseModalities: ['IMAGE'],
+      },
+    });
+
+    const parts = response.candidates?.[0]?.content?.parts || [];
+    const imgPart = parts.find((p) => p.inlineData?.data);
+    if (!imgPart) {
+      throw new Error('Gemini ไม่ได้ส่งข้อมูลรูปภาพกลับมา');
+    }
+
+    const mime = imgPart.inlineData.mimeType || 'image/png';
+    const imageDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
+    logAudit(promo?.id || '', 'AI_IMAGE', req.user, `สร้างภาพพื้นหลังด้วย Gemini AI`);
+    res.json({ imageDataUrl });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'ไม่สามารถสร้างภาพด้วย Gemini AI ได้' });
+  }
+});
+
+// --- Settings ---
+app.get('/api/settings', requireAuth, (_req, res) => {
+  try {
+    res.json(maskSettings(getSettingsMap()));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/settings', requireAuth, requireApprover, (req, res) => {
+  try {
+    const current = getSettingsMap();
+    const next = {
+      pageId: req.body.pageId ?? current.pageId,
+      pageName: req.body.pageName || current.pageName,
+      pageUrl: req.body.pageUrl || current.pageUrl,
+      notifyWebhookUrl: req.body.notifyWebhookUrl ?? current.notifyWebhookUrl,
+      lineTargetId: req.body.lineTargetId ?? current.lineTargetId,
+      accessToken: req.body.clearToken
+        ? ''
+        : req.body.accessToken && req.body.accessToken.trim()
+          ? req.body.accessToken.trim()
+          : current.accessToken,
+      geminiApiKey: req.body.clearGeminiKey
+        ? ''
+        : req.body.geminiApiKey && req.body.geminiApiKey.trim()
+          ? req.body.geminiApiKey.trim()
+          : current.geminiApiKey,
+      lineChannelAccessToken: req.body.clearLineToken
+        ? ''
+        : req.body.lineChannelAccessToken && req.body.lineChannelAccessToken.trim()
+          ? req.body.lineChannelAccessToken.trim()
+          : current.lineChannelAccessToken,
+    };
+    saveSettingsMap(next);
+    logAudit('', 'UPDATE_SETTINGS', req.user, 'อัปเดตการตั้งค่า API');
+    res.json(maskSettings(next));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/settings/test', requireAuth, requireApprover, async (req, res) => {
+  try {
+    const saved = getSettingsMap();
+    const pageId = (req.body.pageId || saved.pageId || '').trim();
+    const accessToken = (req.body.accessToken || saved.accessToken || '').trim();
+
+    if (!pageId || !accessToken) {
+      return res.status(400).json({
+        ok: false,
+        error: 'กรุณาระบุทั้ง Facebook Page ID และ Page Access Token เพื่อทดสอบการเชื่อมต่อ',
+      });
+    }
+
+    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(pageId)}?fields=id,name,fan_count,link&access_token=${encodeURIComponent(accessToken)}`;
+    const fbRes = await fetch(url);
+    const data = await fbRes.json();
+
+    if (!fbRes.ok || data.error) {
+      return res.status(400).json({
+        ok: false,
+        error: data.error?.message || 'ไม่สามารถเชื่อมต่อกับ Facebook Graph API ได้',
+      });
+    }
+
+    res.json({
+      ok: true,
+      page: { id: data.id, name: data.name, fanCount: data.fan_count, link: data.link },
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/settings/test-line', requireAuth, requireApprover, async (req, res) => {
+  try {
+    const saved = getSettingsMap();
+    const token = (req.body.lineChannelAccessToken || saved.lineChannelAccessToken || '').trim();
+    const targetId = (req.body.lineTargetId || saved.lineTargetId || '').trim();
+
+    if (!token || !targetId) {
+      return res.status(400).json({
+        ok: false,
+        error: 'กรุณาระบุทั้ง LINE Channel Access Token และ LINE User/Group ID',
+      });
+    }
+
+    const lineRes = await fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        to: targetId,
+        messages: [
+          {
+            type: 'text',
+            text: '✅ ทดสอบการเชื่อมต่อ LINE Messaging API จากแดชบอร์ด Project Aker สำเร็จ!',
+          },
+        ],
+      }),
+    });
+
+    if (!lineRes.ok) {
+      const errData = await lineRes.json().catch(() => ({}));
+      return res.status(400).json({
+        ok: false,
+        error: errData.message || `LINE API ตอบกลับสถานะ ${lineRes.status}`,
+      });
+    }
+
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// --- Facebook Publish (Approver Only + Must be Approved) ---
+app.post('/api/facebook/publish', requireAuth, requireApprover, async (req, res) => {
+  try {
+    const { promotion, mode = 'now', scheduledFor = '' } = req.body;
+    if (!promotion || !promotion.caption) {
+      return res.status(400).json({ error: 'กรุณาระบุข้อความแคปชั่นสำหรับโพสต์' });
+    }
+
+    const stored = promotion.id ? getPromotionById(promotion.id) : null;
+    const effectiveStatus = stored ? stored.status : promotion.status;
+    if (effectiveStatus !== 'approved') {
+      return res.status(403).json({
+        error: 'รออนุมัติ — กรุณากดอนุมัติโปรโมชั่นก่อนโพสต์ลง Facebook',
+      });
+    }
+
+    const isScheduled = mode === 'schedule';
+    if (isScheduled && !scheduledFor) {
+      return res.status(400).json({ error: 'กรุณาเลือกวันและเวลาที่ต้องการตั้งเวลาโพสต์' });
+    }
+
+    const settings = getSettingsMap();
+    const now = new Date().toISOString();
+    let fbPostId = '';
+    let demoMode = true;
+
+    if (settings.pageId && settings.accessToken) {
+      demoMode = false;
+      const baseUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(settings.pageId)}`;
+
+      if (promotion.imageDataUrl && promotion.imageDataUrl.startsWith('data:image/')) {
+        const [meta, b64] = promotion.imageDataUrl.split(',');
+        const mimeMatch = meta.match(/data:(image\/[a-zA-Z0-9.+-]+);base64/);
+        const mimeType = mimeMatch ? mimeMatch[1] : 'image/png';
+        const buffer = Buffer.from(b64, 'base64');
+        const blob = new Blob([buffer], { type: mimeType });
+
+        const form = new FormData();
+        form.append('source', blob, 'aker-promo.png');
+        form.append('caption', promotion.caption);
+        form.append('access_token', settings.accessToken);
+        if (isScheduled) {
+          const unixTs = Math.floor(new Date(scheduledFor).getTime() / 1000);
+          form.append('published', 'false');
+          form.append('scheduled_publish_time', String(unixTs));
+        }
+
+        const fbRes = await fetch(`${baseUrl}/photos`, { method: 'POST', body: form });
+        const fbData = await fbRes.json();
+        if (!fbRes.ok || fbData.error) {
+          return res.status(400).json({
+            error: fbData.error?.message || 'Facebook API ปฏิเสธการโพสต์รูปภาพ',
+          });
+        }
+        fbPostId = fbData.post_id || fbData.id;
+      } else {
+        const params = new URLSearchParams({
+          message: promotion.caption,
+          access_token: settings.accessToken,
+        });
+        if (isScheduled) {
+          const unixTs = Math.floor(new Date(scheduledFor).getTime() / 1000);
+          params.set('published', 'false');
+          params.set('scheduled_publish_time', String(unixTs));
+        }
+        const fbRes = await fetch(`${baseUrl}/feed`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        });
+        const fbData = await fbRes.json();
+        if (!fbRes.ok || fbData.error) {
+          return res.status(400).json({
+            error: fbData.error?.message || 'Facebook API ปฏิเสธการโพสต์ข้อความ',
+          });
+        }
+        fbPostId = fbData.id;
+      }
+    } else {
+      fbPostId = `demo_aker_${Date.now()}`;
+    }
+
+    const savedPromo = upsertPromotion({
+      ...stored,
+      ...promotion,
+      id: promotion.id || `promo-${Date.now()}`,
+      status: isScheduled ? 'scheduled' : 'published',
+      fbPostId,
+      publishedAt: isScheduled ? '' : now,
+      scheduledFor: isScheduled ? scheduledFor : '',
+      updatedAt: now,
+    });
+
+    logAudit(
+      savedPromo.id,
+      isScheduled ? 'SCHEDULE_FB' : 'PUBLISH_FB',
+      req.user,
+      `${isScheduled ? 'ตั้งเวลาโพสต์' : 'โพสต์ลง Facebook'} (${demoMode ? 'Demo' : 'Live'})`
+    );
+
+    res.json({ ok: true, demoMode, fbPostId, promotion: savedPromo });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Aker Promo API (SQLite + Auth + Gemini) listening on http://localhost:${PORT}`);
+});
