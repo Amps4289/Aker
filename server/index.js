@@ -383,6 +383,21 @@ app.delete('/api/promotions/:id', requireAuth, (req, res) => {
 });
 
 // --- Gemini AI Copy & Image Generation ---
+function formatGeminiError(err, fallback) {
+  const msg = String(err?.message || '');
+  if (err?.status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
+    return {
+      status: 429,
+      error:
+        'โควตา Gemini API เต็ม หรือบัญชี Free Tier ไม่รองรับการสร้างรูปภาพ — กรุณาเปิด Billing ใน Google AI Studio (aistudio.google.com) หรือรอรีเซ็ตโควตา',
+    };
+  }
+  if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
+    return { status: 400, error: 'Gemini API Key ไม่ถูกต้อง กรุณาตรวจสอบในเมนู "ตั้งค่า API & ทีมงาน"' };
+  }
+  return { status: 500, error: fallback };
+}
+
 app.post('/api/ai/caption', requireAuth, async (req, res) => {
   try {
     const settings = getSettingsMap();
@@ -429,7 +444,8 @@ app.post('/api/ai/caption', requireAuth, async (req, res) => {
     logAudit(promo?.id || '', 'AI_CAPTION', req.user, `สร้างแคปชั่นด้วย Gemini (${tone})`);
     res.json({ caption });
   } catch (err) {
-    res.status(500).json({ error: err.message || 'ไม่สามารถสร้างแคปชั่นด้วย Gemini ได้' });
+    const formatted = formatGeminiError(err, 'ไม่สามารถสร้างแคปชั่นด้วย Gemini ได้');
+    res.status(formatted.status).json({ error: formatted.error });
   }
 });
 
@@ -470,7 +486,8 @@ IMPORTANT: DO NOT render any text, letters, numbers, watermarks, or logos in the
     logAudit(promo?.id || '', 'AI_IMAGE', req.user, `สร้างภาพพื้นหลังด้วย Gemini AI`);
     res.json({ imageDataUrl });
   } catch (err) {
-    res.status(500).json({ error: err.message || 'ไม่สามารถสร้างภาพด้วย Gemini AI ได้' });
+    const formatted = formatGeminiError(err, 'ไม่สามารถสร้างภาพด้วย Gemini AI ได้');
+    res.status(formatted.status).json({ error: formatted.error });
   }
 });
 
