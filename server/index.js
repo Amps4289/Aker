@@ -384,6 +384,7 @@ app.delete('/api/promotions/:id', requireAuth, (req, res) => {
 
 // --- Gemini AI Copy & Image Generation ---
 function formatGeminiError(err, fallback) {
+  console.error('[Gemini Error]', err?.message || err);
   const msg = String(err?.message || '');
   if (err?.status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
     return {
@@ -394,7 +395,8 @@ function formatGeminiError(err, fallback) {
   if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
     return { status: 400, error: 'Gemini API Key ไม่ถูกต้อง กรุณาตรวจสอบในเมนู "ตั้งค่า API & ทีมงาน"' };
   }
-  return { status: 500, error: fallback };
+  const shortDetail = msg.replace(/\s+/g, ' ').slice(0, 120);
+  return { status: 500, error: shortDetail ? `${fallback}: ${shortDetail}` : fallback };
 }
 
 function extractSvg(rawText) {
@@ -473,11 +475,16 @@ app.post('/api/ai/caption', requireAuth, async (req, res) => {
 ตอบกลับเฉพาะตัวแคปชั่นพร้อมโพสต์เท่านั้น ไม่ต้องมีคำอธิบายเพิ่มเติม`;
 
     let response;
-    try {
-      response = await ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt });
-    } catch {
-      response = await ai.models.generateContent({ model: 'gemini-2.0-flash', contents: prompt });
+    let lastErr;
+    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+      try {
+        response = await ai.models.generateContent({ model, contents: prompt });
+        if (response?.text) break;
+      } catch (e) {
+        lastErr = e;
+      }
     }
+    if (!response?.text && lastErr) throw lastErr;
 
     const caption = response.text?.trim();
     if (!caption) throw new Error('Gemini ไม่ได้ส่งข้อความกลับมา');
