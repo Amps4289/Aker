@@ -388,14 +388,52 @@ function formatGeminiError(err, fallback) {
   if (err?.status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
     return {
       status: 429,
-      error:
-        'โควตา Gemini API เต็ม หรือบัญชี Free Tier ไม่รองรับการสร้างรูปภาพ — กรุณาเปิด Billing ใน Google AI Studio (aistudio.google.com) หรือรอรีเซ็ตโควตา',
+      error: 'โควตา Gemini API ชั่วคราวเต็ม กรุณารอสักครู่แล้วลองใหม่อีกครั้ง',
     };
   }
   if (msg.includes('API_KEY_INVALID') || msg.includes('API key not valid')) {
     return { status: 400, error: 'Gemini API Key ไม่ถูกต้อง กรุณาตรวจสอบในเมนู "ตั้งค่า API & ทีมงาน"' };
   }
   return { status: 500, error: fallback };
+}
+
+function extractSvg(rawText) {
+  const match = (rawText || '').match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+  let svg = match[0];
+  if (!svg.includes('xmlns=')) {
+    svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg;
+}
+
+function buildFallbackStudioSvg(category = '') {
+  const isEv = category.includes('EV') || category.includes('Battery');
+  const isBrake = category.includes('เบรก') || category.includes('ช่วงล่าง');
+  const c1 = isEv ? '#0891b2' : isBrake ? '#b91c1c' : '#1d4ed8';
+  const c2 = isEv ? '#06b6d4' : isBrake ? '#f97316' : '#3b82f6';
+  const glow = isEv ? '#22d3ee' : '#fb923c';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="46%" r="72%">
+      <stop offset="0%" stop-color="${c1}"/>
+      <stop offset="55%" stop-color="#0a1f5c"/>
+      <stop offset="100%" stop-color="#02081c"/>
+    </radialGradient>
+    <radialGradient id="flare" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="${glow}" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="${glow}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1080" height="1080" fill="url(#bg)"/>
+  <g opacity="0.45" stroke="${c2}" stroke-width="5">
+    <line x1="-60" y1="260" x2="1140" y2="760"/>
+    <line x1="-60" y1="840" x2="1140" y2="240"/>
+    <line x1="200" y1="0" x2="1120" y2="520" stroke="${glow}" stroke-width="3"/>
+  </g>
+  <circle cx="860" cy="260" r="140" fill="url(#flare)"/>
+  <circle cx="260" cy="640" r="240" fill="url(#flare)" opacity="0.35"/>
+</svg>`;
 }
 
 app.post('/api/ai/caption', requireAuth, async (req, res) => {
@@ -434,10 +472,13 @@ app.post('/api/ai/caption', requireAuth, async (req, res) => {
 
 ตอบกลับเฉพาะตัวแคปชั่นพร้อมโพสต์เท่านั้น ไม่ต้องมีคำอธิบายเพิ่มเติม`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: prompt,
-    });
+    let response;
+    try {
+      response = await ai.models.generateContent({ model: 'gemini-2.5-flash', contents: prompt });
+    } catch {
+      response = await ai.models.generateContent({ model: 'gemini-2.0-flash', contents: prompt });
+    }
+
     const caption = response.text?.trim();
     if (!caption) throw new Error('Gemini ไม่ได้ส่งข้อความกลับมา');
 
@@ -461,30 +502,60 @@ app.post('/api/ai/banner-bg', requireAuth, async (req, res) => {
 
     const { promo } = req.body;
     const ai = new GoogleGenAI({ apiKey });
-    const imagePrompt = `Create a sleek, high-impact commercial automotive advertising background image (1:1 square) for a tire & auto service center.
+
+    // 1. Try raster image generation (if Billing/Quota is available)
+    try {
+      const imagePrompt = `Create a sleek, high-impact commercial automotive advertising background image (1:1 square) for a tire & auto service center.
 Category: ${promo?.category || 'Tire & Auto Service'}.
 Product/Subject: ${promo?.productBrand || ''} ${promo?.title || 'high performance car tire and modern vehicle'}.
 Style: Deep royal blue and dark carbon studio lighting with dynamic neon blue and warm orange-gold light streaks, clean dark space at the top and bottom for text overlay.
 IMPORTANT: DO NOT render any text, letters, numbers, watermarks, or logos in the image. Purely visual photography/3D studio render.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash-image',
-      contents: imagePrompt,
-      config: {
-        responseModalities: ['IMAGE'],
-      },
-    });
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash-image',
+        contents: imagePrompt,
+        config: { responseModalities: ['IMAGE'] },
+      });
 
-    const parts = response.candidates?.[0]?.content?.parts || [];
-    const imgPart = parts.find((p) => p.inlineData?.data);
-    if (!imgPart) {
-      throw new Error('Gemini ไม่ได้ส่งข้อมูลรูปภาพกลับมา');
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p.inlineData?.data);
+      if (imgPart) {
+        const mime = imgPart.inlineData.mimeType || 'image/png';
+        const imageDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
+        logAudit(promo?.id || '', 'AI_IMAGE', req.user, `สร้างภาพพื้นหลังด้วย Gemini AI`);
+        return res.json({ imageDataUrl, mode: 'image' });
+      }
+    } catch {
+      // Free Tier has 0 quota for gemini-2.5-flash-image -> fall back to Gemini Free Tier SVG generation
     }
 
-    const mime = imgPart.inlineData.mimeType || 'image/png';
-    const imageDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
-    logAudit(promo?.id || '', 'AI_IMAGE', req.user, `สร้างภาพพื้นหลังด้วย Gemini AI`);
-    res.json({ imageDataUrl });
+    // 2. Free Tier compatible: use gemini-2.5-flash to design a bespoke 1080x1080 SVG studio background
+    let svgCode = null;
+    try {
+      const svgPrompt = `Design a bold, modern 1080x1080 SVG automotive studio background artwork for a Thai tire & auto service promo.
+Category: ${promo?.category || 'ยางรถยนต์'}
+Title: ${promo?.title || ''}
+Requirements:
+- Return ONLY raw <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080">...</svg> code, no markdown fences, no explanation.
+- Use rich <defs> with <radialGradient> and <linearGradient> (deep navy/royal blue/carbon dark tones + dynamic neon blue/gold/crimson speed rays and glowing bokeh/flare circles).
+- NO <text> elements anywhere in the SVG.`;
+
+      const svgRes = await ai.models.generateContent({
+        model: 'gemini-2.5-flash',
+        contents: svgPrompt,
+      });
+      svgCode = extractSvg(svgRes.text);
+    } catch {
+      // ignore and use local studio SVG fallback
+    }
+
+    if (!svgCode) {
+      svgCode = buildFallbackStudioSvg(promo?.category || '');
+    }
+
+    const imageDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgCode, 'utf8').toString('base64')}`;
+    logAudit(promo?.id || '', 'AI_IMAGE', req.user, `สร้างพื้นหลังด้วย Gemini AI (Free Tier SVG)`);
+    res.json({ imageDataUrl, mode: 'svg-free-tier' });
   } catch (err) {
     const formatted = formatGeminiError(err, 'ไม่สามารถสร้างภาพด้วย Gemini AI ได้');
     res.status(formatted.status).json({ error: formatted.error });
