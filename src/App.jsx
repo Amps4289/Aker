@@ -233,6 +233,9 @@ export default function App() {
         saved = created;
       }
 
+      let finalMessage = successMessage;
+      let finalType = 'success';
+
       if (nextStatus === 'pending_approval') {
         const res = await fetch(`/api/promotions/${currentId}/submit-approval`, {
           method: 'POST',
@@ -242,6 +245,14 @@ export default function App() {
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'ส่งเพื่ออนุมัติไม่สำเร็จ');
         saved = data.promotion;
+        if (data.line?.sent) {
+          finalMessage = `${successMessage} และส่งแจ้งเตือนเข้า LINE แล้ว`;
+        } else if (data.line?.reason === 'not_configured') {
+          finalMessage = `${successMessage} (ยังไม่ได้ตั้งค่า LINE Token/ID)`;
+        } else if (data.line && !data.line.sent) {
+          finalMessage = `${successMessage} แต่ส่ง LINE ไม่สำเร็จ: ${data.line.error || data.line.status}`;
+          finalType = 'error';
+        }
       } else if (nextStatus === 'approved') {
         const res = await fetch(`/api/promotions/${currentId}/approve`, {
           method: 'POST',
@@ -265,7 +276,7 @@ export default function App() {
         setPromo(saved);
       }
       await loadProtectedData();
-      notify(successMessage);
+      notify(finalMessage, finalType);
     } catch (err) {
       notify(err.message, 'error');
     } finally {

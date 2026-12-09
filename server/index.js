@@ -129,10 +129,14 @@ async function sendLinePushNotification(promo, submitter) {
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      return { sent: false, status: res.status, error: errData.message || 'LINE API error' };
+      const detail = errData.details?.[0]?.message || errData.message || `HTTP ${res.status}`;
+      console.error('[LINE Push Error]', res.status, detail);
+      return { sent: false, status: res.status, error: detail };
     }
+    console.log('[LINE Push] Sent approval notification to', targetId);
     return { sent: true, status: res.status };
   } catch (err) {
+    console.error('[LINE Push Exception]', err.message);
     return { sent: false, error: err.message };
   }
 }
