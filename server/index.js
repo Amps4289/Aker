@@ -107,10 +107,18 @@ function maskSettings(settings) {
   };
 }
 
+function cleanToken(val) {
+  return String(val || '')
+    .trim()
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\s+/g, '');
+}
+
 async function sendLinePushNotification(promo, submitter) {
   const settings = getSettingsMap();
-  const token = (settings.lineChannelAccessToken || '').trim();
-  const targetId = (settings.lineTargetId || '').trim();
+  const token = cleanToken(settings.lineChannelAccessToken);
+  const targetId = cleanToken(settings.lineTargetId);
   if (!token || !targetId) return { sent: false, reason: 'not_configured' };
 
   const text = `🔔 [Project Aker] มีโปรโมชั่นใหม่รออนุมัติ!\n\n📌 หัวข้อ: ${promo.title}\n📂 หมวด: ${promo.category}\n💰 ราคา: ${promo.promoPrice || '-'}\n👤 ส่งโดย: ${submitter.name}\n\nกรุณาเข้าสู่ระบบแดชบอร์ดเพื่อตรวจสอบและกดอนุมัติครับ`;
@@ -590,7 +598,7 @@ app.post('/api/settings', requireAuth, requireApprover, (req, res) => {
       pageName: req.body.pageName || current.pageName,
       pageUrl: req.body.pageUrl || current.pageUrl,
       notifyWebhookUrl: req.body.notifyWebhookUrl ?? current.notifyWebhookUrl,
-      lineTargetId: req.body.lineTargetId ?? current.lineTargetId,
+      lineTargetId: req.body.lineTargetId !== undefined ? cleanToken(req.body.lineTargetId) : current.lineTargetId,
       accessToken: req.body.clearToken
         ? ''
         : req.body.accessToken && req.body.accessToken.trim()
@@ -603,8 +611,8 @@ app.post('/api/settings', requireAuth, requireApprover, (req, res) => {
           : current.geminiApiKey,
       lineChannelAccessToken: req.body.clearLineToken
         ? ''
-        : req.body.lineChannelAccessToken && req.body.lineChannelAccessToken.trim()
-          ? req.body.lineChannelAccessToken.trim()
+        : req.body.lineChannelAccessToken && cleanToken(req.body.lineChannelAccessToken)
+          ? cleanToken(req.body.lineChannelAccessToken)
           : current.lineChannelAccessToken,
     };
     saveSettingsMap(next);
@@ -651,8 +659,8 @@ app.post('/api/settings/test', requireAuth, requireApprover, async (req, res) =>
 app.post('/api/settings/test-line', requireAuth, requireApprover, async (req, res) => {
   try {
     const saved = getSettingsMap();
-    const token = (req.body.lineChannelAccessToken || saved.lineChannelAccessToken || '').trim();
-    const targetId = (req.body.lineTargetId || saved.lineTargetId || '').trim();
+    const token = cleanToken(req.body.lineChannelAccessToken || saved.lineChannelAccessToken);
+    const targetId = cleanToken(req.body.lineTargetId || saved.lineTargetId);
 
     if (!token || !targetId) {
       return res.status(400).json({
