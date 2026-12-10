@@ -456,12 +456,22 @@ export default function App() {
     <div className="app-shell">
       <aside className="sidebar" aria-label="เมนูหลัก">
         <div className="brand-block">
-          <div className="brand-mark" aria-hidden="true">
-            AK
-          </div>
+          <img
+            src="/brand/logo-aker.jpg"
+            alt="Aker Tech Logo"
+            style={{
+              width: 44,
+              height: 44,
+              objectFit: 'contain',
+              borderRadius: 'var(--radius-sm)',
+              background: '#ffffff',
+              padding: 2,
+              flexShrink: 0,
+            }}
+          />
           <div className="brand-text">
-            <h1>Project Aker</h1>
-            <p>Aker Tech Tire &amp; Auto Center</p>
+            <h1>Aker Tech</h1>
+            <p>เกษตร-นวมินทร์ • 097-028-9888</p>
           </div>
         </div>
 

@@ -97,7 +97,7 @@ function drawStylizedTire(ctx, cx, cy, r) {
   ctx.restore();
 }
 
-function drawAkerAdBlue(ctx, size, promo, productImg, aiBgImg) {
+function drawAkerAdBlue(ctx, size, promo, productImg, aiBgImg, brandLogoImg) {
   if (aiBgImg) {
     const scale = Math.max(size / aiBgImg.width, size / aiBgImg.height);
     const dw = aiBgImg.width * scale;
@@ -364,24 +364,34 @@ function drawAkerAdBlue(ctx, size, promo, productImg, aiBgImg) {
     footerY + 98
   );
 
-  // Right Aker Tech Logo Mark
-  ctx.save();
-  // Orange-red swoosh arc
-  ctx.strokeStyle = '#ea580c';
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.arc(size - 132, footerY + 54, 72, Math.PI * 1.15, Math.PI * 1.9);
-  ctx.stroke();
+  // Right Aker Tech Logo Mark (real logo if loaded, fallback text)
+  if (brandLogoImg) {
+    ctx.save();
+    // Crop the upper Aker Tech wordmark area of logo-aker.jpg cleanly
+    const sx = brandLogoImg.width * 0.14;
+    const sy = brandLogoImg.height * 0.22;
+    const sw = brandLogoImg.width * 0.72;
+    const sh = brandLogoImg.height * 0.30;
+    ctx.drawImage(brandLogoImg, sx, sy, sw, sh, size - 292, footerY + 12, 268, 108);
+    ctx.restore();
+  } else {
+    ctx.save();
+    ctx.strokeStyle = '#ea580c';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(size - 132, footerY + 54, 72, Math.PI * 1.15, Math.PI * 1.9);
+    ctx.stroke();
 
-  ctx.fillStyle = '#1e3a8a';
-  ctx.font = '800 38px Inter, Prompt, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('Aker Tech', size - 155, footerY + 74);
+    ctx.fillStyle = '#1e3a8a';
+    ctx.font = '800 38px Inter, Prompt, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Aker Tech', size - 155, footerY + 74);
 
-  ctx.fillStyle = '#111827';
-  ctx.font = '700 14px Inter, sans-serif';
-  ctx.fillText('— TIRE & AUTO CENTER —', size - 155, footerY + 102);
-  ctx.restore();
+    ctx.fillStyle = '#111827';
+    ctx.font = '700 14px Inter, sans-serif';
+    ctx.fillText('— TIRE & AUTO CENTER —', size - 155, footerY + 102);
+    ctx.restore();
+  }
 }
 
 export default function BannerCanvas({
@@ -399,6 +409,13 @@ export default function BannerCanvas({
   const [productImgObj, setProductImgObj] = useState(null);
   const [aiBgImg, setAiBgImg] = useState(null);
   const [fullBannerImg, setFullBannerImg] = useState(null);
+  const [brandLogoImg, setBrandLogoImg] = useState(null);
+
+  useEffect(() => {
+    const img = new Image();
+    img.onload = () => setBrandLogoImg(img);
+    img.src = '/brand/logo-aker.jpg';
+  }, []);
 
   const theme = BANNER_THEMES.find((t) => t.id === promo.bannerTheme) || BANNER_THEMES[0];
   const isLight = theme.id === 'clean-garage';
@@ -453,7 +470,7 @@ export default function BannerCanvas({
     }
 
     if (isAkerAd) {
-      drawAkerAdBlue(ctx, size, promo, productImgObj, aiBgImg);
+      drawAkerAdBlue(ctx, size, promo, productImgObj, aiBgImg, brandLogoImg);
       return;
     }
 
@@ -553,7 +570,19 @@ export default function BannerCanvas({
     ctx.font = '500 24px Prompt, Inter, sans-serif';
     const validText = promo.validUntil ? `หมดเขต ${promo.validUntil}` : 'Aker Tech Tire & Auto Center';
     ctx.fillText(validText, 72, size - 32);
-  }, [promo, theme, isLight, isAkerAd, productImgObj, aiBgImg, fullBannerImg]);
+  }, [promo, theme, isLight, isAkerAd, productImgObj, aiBgImg, fullBannerImg, brandLogoImg]);
+
+  const handleAttachShopPhoto = async (url) => {
+    const res = await fetch(url);
+    const blob = await res.blob();
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUploadImage(reader.result);
+      }
+    };
+    reader.readAsDataURL(blob);
+  };
 
   const handleUseBanner = () => {
     if (!canvasRef.current) return;
@@ -752,6 +781,48 @@ export default function BannerCanvas({
           onChange={(e) => handleFileChange(e, onUploadImage)}
           aria-label="อัปโหลดรูปภาพโปรโมชั่น"
         />
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '0.45rem',
+          alignItems: 'center',
+          marginBlockEnd: '0.85rem',
+        }}
+      >
+        <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 500 }}>
+          คลังภาพร้านจริง:
+        </span>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => handleAttachShopPhoto('/brand/shop-banner.png')}
+        >
+          หน้าร้านเกษตร-นวมินทร์
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => handleAttachShopPhoto('/brand/service-room.jpg')}
+        >
+          ห้องบริการ
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => handleAttachShopPhoto('/brand/frontdesk.jpg')}
+        >
+          เคาน์เตอร์ต้อนรับ
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          onClick={() => handleAttachShopPhoto('/brand/check.jpg')}
+        >
+          จุดตรวจเช็ครถ
+        </button>
       </div>
 
       <div className="banner-canvas-wrap">

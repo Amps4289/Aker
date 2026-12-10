@@ -32,7 +32,12 @@ export default function FacebookPreview({ promo, pageName, onClearImage }) {
 
       <article className={`fb-mock ${device === 'mobile' ? 'mobile' : ''}`} aria-label="ตัวอย่างโพสต์ Facebook">
         <div className="fb-mock-head">
-          <div className="fb-avatar" aria-hidden="true">AK</div>
+          <img
+            src="/brand/logo-aker.jpg"
+            alt="Aker Tech Tire & Auto Center"
+            className="fb-avatar"
+            style={{ objectFit: 'cover', background: '#ffffff', border: '1px solid #dadde1' }}
+          />
           <div className="fb-page-meta">
             <h3>{pageName || 'Aker Tech Tire & Auto Center'}</h3>
             <span>

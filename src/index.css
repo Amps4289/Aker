@@ -1,24 +1,26 @@
 :root {
-  --bg-app: #f4f5f7;
+  --bg-app: #f3f6fb;
   --bg-surface: #ffffff;
-  --bg-subtle: #f8f9fb;
-  --bg-sidebar: #111318;
-  --bg-sidebar-hover: #1b1f27;
-  --bg-sidebar-active: #232833;
+  --bg-subtle: #f7f9fc;
+  --bg-sidebar: #091a45;
+  --bg-sidebar-hover: #102863;
+  --bg-sidebar-active: #173682;
 
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
-  --text-on-dark: #f3f4f6;
-  --text-on-dark-muted: #9ca3af;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-on-dark: #f8fafc;
+  --text-on-dark-muted: #cbd5e1;
 
-  --border-default: #e2e5ec;
-  --border-strong: #cbd2df;
-  --border-dark: #232834;
+  --border-default: #dfe5f0;
+  --border-strong: #c5d0e3;
+  --border-dark: #1b3678;
 
-  --brand-red: #dc2626;
-  --brand-red-hover: #b91c1c;
-  --brand-red-soft: #fef2f2;
+  --brand-red: #f97316;
+  --brand-red-hover: #ea580c;
+  --brand-red-soft: #fff7ed;
+  --brand-blue: #1740a3;
+  --brand-blue-hover: #102e7a;
   --fb-blue: #1877f2;
   --fb-blue-hover: #1565d8;
   --fb-blue-soft: #eff6ff;
@@ -27,15 +29,15 @@
   --status-published-fg: #047857;
   --status-scheduled-bg: #fffbeb;
   --status-scheduled-fg: #b45309;
-  --status-draft-bg: #f3f4f6;
-  --status-draft-fg: #374151;
+  --status-draft-bg: #f1f5f9;
+  --status-draft-fg: #334155;
 
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
-  --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.05);
-  --shadow-md: 0 4px 12px rgba(17, 24, 39, 0.07);
-  --shadow-lg: 0 14px 32px rgba(17, 24, 39, 0.14);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.07);
+  --shadow-lg: 0 14px 32px rgba(15, 23, 42, 0.14);
 
   --font-sans: 'Prompt', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;

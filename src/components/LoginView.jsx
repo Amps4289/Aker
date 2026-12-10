@@ -59,18 +59,34 @@ export default function LoginView({ onLoggedIn }) {
         background: 'var(--bg-app)',
       }}
     >
-      <div className="card" style={{ width: '100%', maxWidth: 440, padding: '2rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBlockEnd: '1.5rem' }}>
-          <div className="brand-mark" aria-hidden="true">
-            AK
+      <div className="card" style={{ width: '100%', maxWidth: 450, padding: 0, overflow: 'hidden' }}>
+        <img
+          src="/brand/shop-banner.png"
+          alt="หน้าร้าน Aker Tech Tire & Auto Center เกษตร-นวมินทร์"
+          style={{ display: 'block', width: '100%', height: 150, objectFit: 'cover' }}
+        />
+        <div style={{ padding: '1.75rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', marginBlockEnd: '1.35rem' }}>
+            <img
+              src="/brand/logo-aker.jpg"
+              alt="Aker Tech Logo"
+              style={{
+                width: 54,
+                height: 54,
+                objectFit: 'contain',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border-default)',
+                background: '#ffffff',
+                padding: 2,
+              }}
+            />
+            <div>
+              <h1 style={{ margin: 0, fontSize: '1.22rem', fontWeight: 700 }}>Aker Tech Promo Studio</h1>
+              <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                เกษตร-นวมินทร์ • เปิดทุกวัน 08:00-19:00 น. • 097-028-9888
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700 }}>Project Aker</h1>
-            <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-              Aker Tech Tire &amp; Auto Center — ระบบจัดการโปรโมชั่น Facebook
-            </p>
-          </div>
-        </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'grid', gap: '1rem' }}>
           <div className="form-field">
@@ -162,6 +178,7 @@ export default function LoginView({ onLoggedIn }) {
               Manager (ผู้อนุมัติ)
             </button>
           </div>
+        </div>
         </div>
       </div>
     </main>
