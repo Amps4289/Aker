@@ -46,6 +46,9 @@ function createEmptyPromo() {
     shopContact: 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888',
     productImageUrl: '',
     aiBackgroundUrl: '',
+    aiFullBannerUrl: '',
+    aiDesignBrief:
+      'Dunlop sport MAXX LUX made in Japan\nชุด 4 เส้น ส่วนลด 2,000 บาท ผ่อน 0% 10 เดือน\nขนาด 225/50R18, 245/50R19\nหมดเขต 31 ธันวาคม 2569',
     imageDataUrl: '',
     scheduledFor: '',
     status: 'draft',
@@ -204,6 +207,25 @@ export default function App() {
       if (!res.ok) throw new Error(data.error || 'สร้างภาพด้วย Gemini AI ไม่สำเร็จ');
       updateField('aiBackgroundUrl', data.imageDataUrl);
       notify('สร้างภาพพื้นหลังด้วย Gemini AI เรียบร้อยแล้ว! กด "ใช้ภาพแบนเนอร์นี้ในโพสต์" เพื่อนำไปใช้งาน');
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleGenerateFullBanner = async () => {
+    setAiLoading(true);
+    try {
+      const res = await fetch('/api/ai/full-banner', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ promo, brief: promo.aiDesignBrief || '' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'ไม่สามารถให้ Gemini ออกแบบแบนเนอร์ได้');
+      updateField('aiFullBannerUrl', data.imageDataUrl);
+      notify('Gemini ออกแบบแบนเนอร์เสร็จเรียบร้อย! กด "ใช้ภาพแบนเนอร์นี้ในโพสต์" เพื่อนำไปใช้งาน');
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -827,6 +849,7 @@ export default function App() {
                     promo={promo}
                     onUpdateField={updateField}
                     onGenerateAiBg={handleGenerateAiBg}
+                    onGenerateFullBanner={handleGenerateFullBanner}
                     aiLoading={aiLoading}
                     onAttachBanner={(dataUrl) => {
                       updateField('imageDataUrl', dataUrl);

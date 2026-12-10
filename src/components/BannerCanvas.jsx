@@ -390,6 +390,7 @@ export default function BannerCanvas({
   onUploadImage,
   onUpdateField,
   onGenerateAiBg,
+  onGenerateFullBanner,
   aiLoading,
 }) {
   const canvasRef = useRef(null);
@@ -397,6 +398,7 @@ export default function BannerCanvas({
   const productInputRef = useRef(null);
   const [productImgObj, setProductImgObj] = useState(null);
   const [aiBgImg, setAiBgImg] = useState(null);
+  const [fullBannerImg, setFullBannerImg] = useState(null);
 
   const theme = BANNER_THEMES.find((t) => t.id === promo.bannerTheme) || BANNER_THEMES[0];
   const isLight = theme.id === 'clean-garage';
@@ -423,12 +425,32 @@ export default function BannerCanvas({
   }, [promo.aiBackgroundUrl]);
 
   useEffect(() => {
+    if (!promo.aiFullBannerUrl) {
+      setFullBannerImg(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => setFullBannerImg(img);
+    img.src = promo.aiFullBannerUrl;
+  }, [promo.aiFullBannerUrl]);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const size = 1080;
     canvas.width = size;
     canvas.height = size;
+
+    if (fullBannerImg) {
+      ctx.fillStyle = '#02081c';
+      ctx.fillRect(0, 0, size, size);
+      const scale = Math.min(size / fullBannerImg.width, size / fullBannerImg.height);
+      const dw = fullBannerImg.width * scale;
+      const dh = fullBannerImg.height * scale;
+      ctx.drawImage(fullBannerImg, (size - dw) / 2, (size - dh) / 2, dw, dh);
+      return;
+    }
 
     if (isAkerAd) {
       drawAkerAdBlue(ctx, size, promo, productImgObj, aiBgImg);
@@ -531,7 +553,7 @@ export default function BannerCanvas({
     ctx.font = '500 24px Prompt, Inter, sans-serif';
     const validText = promo.validUntil ? `หมดเขต ${promo.validUntil}` : 'Aker Tech Tire & Auto Center';
     ctx.fillText(validText, 72, size - 32);
-  }, [promo, theme, isLight, isAkerAd, productImgObj, aiBgImg]);
+  }, [promo, theme, isLight, isAkerAd, productImgObj, aiBgImg, fullBannerImg]);
 
   const handleUseBanner = () => {
     if (!canvasRef.current) return;
@@ -560,7 +582,50 @@ export default function BannerCanvas({
 
   return (
     <div>
-      {isAkerAd && (
+      <div
+        style={{
+          padding: '0.9rem',
+          borderRadius: 'var(--radius-md)',
+          background: 'var(--bg-subtle)',
+          border: '1px solid var(--border-default)',
+          marginBlockEnd: '1rem',
+        }}
+      >
+        <div className="form-field" style={{ marginBlockEnd: '0.65rem' }}>
+          <label htmlFor="ai-design-brief">
+            รายละเอียดให้ Gemini ออกแบบแบนเนอร์ทั้งหมด (พิมพ์สเปค, รุ่นสินค้า, ส่วนลด, ขนาด, วันหมดเขต)
+          </label>
+          <textarea
+            id="ai-design-brief"
+            style={{ minHeight: 96 }}
+            placeholder="เช่น Dunlop sport MAXX LUX made in Japan&#10;ชุด 4 เส้น ส่วนลด 2,000 บาท ผ่อน 0% 10 เดือน&#10;ขนาด 225/50R18, 245/50R19&#10;หมดเขต 31 ธันวาคม 2569"
+            value={promo.aiDesignBrief || ''}
+            onChange={(e) => onUpdateField('aiDesignBrief', e.target.value)}
+          />
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={onGenerateFullBanner}
+            disabled={aiLoading}
+          >
+            <Sparkles size={16} aria-hidden="true" />
+            {aiLoading ? 'Gemini กำลังออกแบบแบนเนอร์...' : 'ให้ Gemini ออกแบบแบนเนอร์ทั้งหมด'}
+          </button>
+          {promo.aiFullBannerUrl && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => onUpdateField('aiFullBannerUrl', '')}
+            >
+              <X size={14} aria-hidden="true" /> กลับไปใช้เทมเพลตแบนเนอร์
+            </button>
+          )}
+        </div>
+      </div>
+
+      {isAkerAd && !promo.aiFullBannerUrl && (
         <div className="form-grid" style={{ marginBlockEnd: '1rem' }}>
           <div className="form-field">
             <label htmlFor="poster-spec">ขนาด / สเปคสินค้า (บรรทัดที่ 2)</label>
@@ -624,7 +689,7 @@ export default function BannerCanvas({
           <Download size={16} aria-hidden="true" />
           ดาวน์โหลด PNG
         </button>
-        {isAkerAd && (
+        {isAkerAd && !promo.aiFullBannerUrl && (
           <>
             <button
               type="button"

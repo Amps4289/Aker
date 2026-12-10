@@ -418,6 +418,7 @@ function extractSvg(rawText) {
   if (!svg.includes('xmlns=')) {
     svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
   }
+  svg = svg.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
   return svg;
 }
 
@@ -577,6 +578,135 @@ Requirements:
     res.json({ imageDataUrl, mode: 'svg-free-tier' });
   } catch (err) {
     const formatted = formatGeminiError(err, 'ไม่สามารถสร้างภาพด้วย Gemini AI ได้');
+    res.status(formatted.status).json({ error: formatted.error });
+  }
+});
+
+app.post('/api/ai/full-banner', requireAuth, async (req, res) => {
+  try {
+    const settings = getSettingsMap();
+    const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(400).json({
+        error: 'ยังไม่ได้ตั้งค่า Gemini API Key — กรุณาให้ผู้จัดการเพิ่ม Key ในเมนู "ตั้งค่า API & ทีมงาน"',
+      });
+    }
+
+    const { promo, brief = '' } = req.body;
+    const detailsText =
+      brief.trim() ||
+      [
+        promo?.title,
+        promo?.productBrand,
+        promo?.offerBadge,
+        promo?.promoPrice,
+        promo?.productSpec,
+        promo?.compatibleCars,
+        promo?.validUntil ? `หมดเขต ${promo.validUntil}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+    const ai = new GoogleGenAI({ apiKey });
+
+    // 1. Try full raster poster via gemini-2.5-flash-image (if Paid/Billing quota exists)
+    try {
+      const fullImgPrompt = `Create a complete, high-impact 1:1 commercial automotive promotional poster for "Aker Tech Tire & Auto Center" (บริการยางและรถยนต์ ญี่ปุ่น ยุโรป EV).
+Category: ${promo?.category || 'ยางรถยนต์'}
+Include these exact promotional details clearly and legibly:
+${detailsText}
+Footer contact: ${promo?.shopContact || 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888'}
+Style: Bold Thai retail automotive ad poster, deep royal blue and carbon studio lighting, glowing orange-gold price/discount highlight, clean product photography, modern badge pills, and "Aker Tech Tire & Auto Center" branding.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-flash-image',
+        contents: fullImgPrompt,
+        config: { responseModalities: ['IMAGE'] },
+      });
+
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const imgPart = parts.find((p) => p.inlineData?.data);
+      if (imgPart) {
+        const mime = imgPart.inlineData.mimeType || 'image/png';
+        const imageDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
+        logAudit(promo?.id || '', 'AI_FULL_BANNER', req.user, `ให้ Gemini ออกแบบแบนเนอร์ทั้งหมด (Image)`);
+        return res.json({ imageDataUrl, mode: 'image' });
+      }
+    } catch {
+      // Free Tier -> fall back to Gemini Free Tier complete SVG poster design
+    }
+
+    // 2. Free Tier: let Gemini (gemini-2.5-flash / gemini-2.5-flash-lite) design the ENTIRE 1080x1080 SVG poster
+    let svgCode = null;
+    let lastErr = null;
+    const svgPosterPrompt = `You are an expert Thai automotive graphic designer creating a complete 1080x1080 promotional poster in pure SVG for "Aker Tech Tire & Auto Center".
+Category: ${promo?.category || 'ยางรถยนต์'}
+User's Promotional Details (MUST include ALL key info accurately in Thai/English):
+${detailsText}
+Shop Footer: ${promo?.shopContact || 'ศูนย์บริการ Fast Fit ครบวงจร • เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888'}
+
+Design Requirements:
+1. Return ONLY raw valid <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080">...</svg> code. No markdown fences, no commentary.
+2. Escape any "&" inside text as "&amp;".
+3. Use font-family="Prompt, Inter, sans-serif" for all <text> elements.
+4. Design a rich, high-contrast commercial poster layout:
+   - Deep navy/royal blue or dark carbon radial gradient background with dynamic neon speed streaks and spotlight flares.
+   - Stylized vector graphic illustration fitting the category (e.g., bold 3D-style tire tread & alloy rim, or battery/brake/EV graphic) positioned cleanly without overlapping text.
+   - Clear visual hierarchy: Brand/Model headline at top, eye-catching orange-gold or crimson discount/offer highlight box, pill badges for installment/promo terms, clean card/list for tire sizes/specs, expiry date badge, and a dark bottom bar with "Aker Tech Tire & Auto Center" + phone number.
+5. Keep all text safely inside x=60..1020 and y=60..1020 so nothing is clipped.`;
+
+    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+      try {
+        const svgRes = await ai.models.generateContent({ model, contents: svgPosterPrompt });
+        svgCode = extractSvg(svgRes.text);
+        if (svgCode) break;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (!svgCode) {
+      if (lastErr && String(lastErr.message || '').includes('API_KEY_INVALID')) {
+        throw lastErr;
+      }
+      // Clean fallback SVG if model output wasn't valid SVG
+      const escapeXml = (s) =>
+        String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      const lines = detailsText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(0, 5);
+      svgCode = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1080">
+  <defs>
+    <radialGradient id="g" cx="50%" cy="40%" r="75%">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="55%" stop-color="#0a1f5c"/>
+      <stop offset="100%" stop-color="#02081c"/>
+    </radialGradient>
+  </defs>
+  <rect width="1080" height="1080" fill="url(#g)"/>
+  <rect x="0" y="0" width="1080" height="16" fill="#dc2626"/>
+  <text x="540" y="110" text-anchor="middle" fill="#facc15" font-family="Prompt, Inter, sans-serif" font-size="38" font-weight="700">AKER TECH TIRE &amp; AUTO CENTER</text>
+  ${lines
+    .map(
+      (line, idx) =>
+        `<text x="540" y="${260 + idx * 110}" text-anchor="middle" fill="${idx === 1 ? '#fb923c' : '#ffffff'}" font-family="Prompt, Inter, sans-serif" font-size="${idx === 1 ? 52 : 38}" font-weight="700">${escapeXml(line)}</text>`
+    )
+    .join('\n  ')}
+  <rect x="0" y="940" width="1080" height="140" fill="#03081a"/>
+  <text x="540" y="1020" text-anchor="middle" fill="#ffffff" font-family="Prompt, Inter, sans-serif" font-size="30" font-weight="600">${escapeXml(promo?.shopContact || 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888')}</text>
+</svg>`;
+    }
+
+    const imageDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgCode, 'utf8').toString('base64')}`;
+    logAudit(promo?.id || '', 'AI_FULL_BANNER', req.user, `ให้ Gemini ออกแบบแบนเนอร์ทั้งหมด (Free Tier SVG)`);
+    res.json({ imageDataUrl, mode: 'svg-free-tier' });
+  } catch (err) {
+    const formatted = formatGeminiError(err, 'ไม่สามารถให้ Gemini ออกแบบแบนเนอร์ได้');
     res.status(formatted.status).json({ error: formatted.error });
   }
 });
