@@ -252,7 +252,7 @@ function drawAkerAdBlue(ctx, size, promo, productImg, aiBgImg, brandLogoImg) {
     const dh = productImg.height * scale;
     ctx.drawImage(productImg, 60 + (boxW - dw) / 2, 425 + (boxH - dh) / 2, dw, dh);
     ctx.restore();
-  } else {
+  } else if (!aiBgImg) {
     drawStylizedTire(ctx, 305, 675, 225);
   }
 

@@ -642,14 +642,16 @@ app.post('/api/ai/full-banner', requireAuth, async (req, res) => {
 
     const ai = new GoogleGenAI({ apiKey });
 
-    // 1. Try full raster poster via gemini-2.5-flash-image (if Paid/Billing quota exists)
+    // 1. Try photorealistic studio visual via gemini-2.5-flash-image (NO text so Thai typography never garbles)
     try {
-      const fullImgPrompt = `Create a complete, high-impact 1:1 commercial automotive promotional poster for "Aker Tech Tire & Auto Center" (บริการยางและรถยนต์ ญี่ปุ่น ยุโรป EV).
-Category: ${promo?.category || 'ยางรถยนต์'}
-Include these exact promotional details clearly and legibly:
-${detailsText}
-Footer contact: ${promo?.shopContact || 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888'}
-Style: Bold Thai retail automotive ad poster, deep royal blue and carbon studio lighting, glowing orange-gold price/discount highlight, clean product photography, modern badge pills, and "Aker Tech Tire & Auto Center" branding.`;
+      const fullImgPrompt = `Create a photorealistic 1:1 commercial automotive studio product photograph for a tire & auto service center advertisement.
+Category: ${promo?.category || 'Tire & Auto Service'}.
+Subject based on this promo: ${detailsText}
+Visual composition:
+- Place the hero automotive subject (e.g., 4 sleek performance car tires with alloy rims, or modern car/EV/battery/brake components) prominently in the middle-left area.
+- Deep royal blue (#0a2e8a) and dark carbon studio background with subtle diagonal neon blue and warm orange (#f97316) rim lighting streaks.
+- Leave clean, uncluttered dark space at the top (top 32%) and bottom (bottom 15%) for text and logo overlay.
+CRITICAL RULE: DO NOT render ANY text, words, letters, numbers, Thai characters, watermarks, badges, or logos anywhere in the image. Purely visual product photography only.`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-2.5-flash-image',
@@ -662,8 +664,8 @@ Style: Bold Thai retail automotive ad poster, deep royal blue and carbon studio 
       if (imgPart) {
         const mime = imgPart.inlineData.mimeType || 'image/png';
         const imageDataUrl = `data:${mime};base64,${imgPart.inlineData.data}`;
-        logAudit(promo?.id || '', 'AI_FULL_BANNER', req.user, `ให้ Gemini ออกแบบแบนเนอร์ทั้งหมด (Image)`);
-        return res.json({ imageDataUrl, mode: 'image' });
+        logAudit(promo?.id || '', 'AI_FULL_BANNER', req.user, `ให้ Gemini สร้างภาพสินค้า+พื้นหลัง (Hybrid No-Garble Text)`);
+        return res.json({ imageDataUrl, mode: 'hybrid-image' });
       }
     } catch {
       // Free Tier -> fall back to Gemini Free Tier complete SVG poster design

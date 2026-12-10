@@ -224,7 +224,19 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'ไม่สามารถให้ Gemini ออกแบบแบนเนอร์ได้');
-      updateField('aiFullBannerUrl', data.imageDataUrl);
+      if (data.mode === 'hybrid-image') {
+        setPromo((prev) => ({
+          ...prev,
+          aiBackgroundUrl: data.imageDataUrl,
+          aiFullBannerUrl: '',
+          bannerTheme: 'aker-ad-blue',
+        }));
+      } else {
+        setPromo((prev) => ({
+          ...prev,
+          aiFullBannerUrl: data.imageDataUrl,
+        }));
+      }
       notify('Gemini ออกแบบแบนเนอร์เสร็จเรียบร้อย! กด "ใช้ภาพแบนเนอร์นี้ในโพสต์" เพื่อนำไปใช้งาน');
     } catch (err) {
       notify(err.message, 'error');
