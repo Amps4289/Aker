@@ -1,6 +1,9 @@
 import express from 'express';
 import cors from 'cors';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
 import {
   db,
@@ -18,6 +21,31 @@ import {
 } from './db.js';
 
 initDatabase();
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+function loadFontB64(filename) {
+  try {
+    return fs.readFileSync(path.join(__dirname, 'fonts', filename)).toString('base64');
+  } catch {
+    return '';
+  }
+}
+
+const FONT_500_THAI = loadFontB64('prompt-500-thai.woff2');
+const FONT_500_LATIN = loadFontB64('prompt-500-latin.woff2');
+const FONT_700_THAI = loadFontB64('prompt-700-thai.woff2');
+const FONT_700_LATIN = loadFontB64('prompt-700-latin.woff2');
+
+const EMBEDDED_PROMPT_FONT_STYLE =
+  FONT_500_THAI && FONT_700_THAI
+    ? `<style>
+  @font-face { font-family: 'Prompt'; font-weight: 400 600; font-style: normal; src: url('data:font/woff2;base64,${FONT_500_THAI}') format('woff2'); unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC; }
+  @font-face { font-family: 'Prompt'; font-weight: 400 600; font-style: normal; src: url('data:font/woff2;base64,${FONT_500_LATIN}') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F; }
+  @font-face { font-family: 'Prompt'; font-weight: 700 900; font-style: normal; src: url('data:font/woff2;base64,${FONT_700_THAI}') format('woff2'); unicode-range: U+02D7, U+0303, U+0331, U+0E01-0E5B, U+200C-200D, U+25CC; }
+  @font-face { font-family: 'Prompt'; font-weight: 700 900; font-style: normal; src: url('data:font/woff2;base64,${FONT_700_LATIN}') format('woff2'); unicode-range: U+0000-00FF, U+2000-206F; }
+  text, tspan { font-family: 'Prompt', 'Leelawadee UI', sans-serif; }
+</style>`
+    : `<style>text, tspan { font-family: 'Prompt', 'Leelawadee UI', sans-serif; }</style>`;
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -411,6 +439,11 @@ function formatGeminiError(err, fallback) {
   return { status: 500, error: shortDetail ? `${fallback}: ${shortDetail}` : fallback };
 }
 
+function injectPromptFont(svg) {
+  if (!svg) return svg;
+  return svg.replace(/<svg\b([^>]*)>/i, `<svg$1>\n${EMBEDDED_PROMPT_FONT_STYLE}`);
+}
+
 function extractSvg(rawText) {
   const match = (rawText || '').match(/<svg[\s\S]*?<\/svg>/i);
   if (!match) return null;
@@ -419,7 +452,7 @@ function extractSvg(rawText) {
     svg = svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
   }
   svg = svg.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
-  return svg;
+  return injectPromptFont(svg);
 }
 
 function buildFallbackStudioSvg(category = '') {
@@ -700,6 +733,7 @@ Design Requirements:
   <rect x="0" y="940" width="1080" height="140" fill="#03081a"/>
   <text x="540" y="1020" text-anchor="middle" fill="#ffffff" font-family="Prompt, Inter, sans-serif" font-size="30" font-weight="600">${escapeXml(promo?.shopContact || 'เปิดบริการทุกวัน 08:00-19:00 น. โทร 097-028-9888')}</text>
 </svg>`;
+      svgCode = injectPromptFont(svgCode);
     }
 
     const imageDataUrl = `data:image/svg+xml;base64,${Buffer.from(svgCode, 'utf8').toString('base64')}`;
