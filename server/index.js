@@ -522,12 +522,14 @@ app.post('/api/ai/caption', requireAuth, async (req, res) => {
 
     let response;
     let lastErr;
-    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro']) {
       try {
         response = await ai.models.generateContent({ model, contents: prompt });
         if (response?.text) break;
       } catch (e) {
-        lastErr = e;
+        if (!lastErr || !String(e?.message || '').includes('404')) {
+          lastErr = e;
+        }
       }
     }
     if (!response?.text && lastErr) throw lastErr;
@@ -690,13 +692,15 @@ Design Requirements:
    - Clear visual hierarchy: Brand/Model headline at top, eye-catching orange-gold or crimson discount/offer highlight box, pill badges for installment/promo terms, clean card/list for tire sizes/specs, expiry date badge, and a dark bottom bar with "Aker Tech Tire & Auto Center" + phone number.
 5. Keep all text safely inside x=60..1020 and y=60..1020 so nothing is clipped.`;
 
-    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash']) {
+    for (const model of ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro']) {
       try {
         const svgRes = await ai.models.generateContent({ model, contents: svgPosterPrompt });
         svgCode = extractSvg(svgRes.text);
         if (svgCode) break;
       } catch (e) {
-        lastErr = e;
+        if (!lastErr || !String(e?.message || '').includes('404')) {
+          lastErr = e;
+        }
       }
     }
 
